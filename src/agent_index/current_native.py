@@ -8,7 +8,12 @@ import hashlib
 import importlib.metadata
 import json
 import math
+import os
 from pathlib import Path
+import pickle
+import types
+
+import yaml
 
 from . import corrections
 from . import simulation
@@ -39,6 +44,29 @@ class Methodology:
 V1 = Methodology()
 
 
+PARSED_PROFILES = {}
+
+
+def load_profile_once(stream, Loader):
+    """yaml.load for open hardware-profile files, parsing each file version once.
+
+    Native search asks AISim for a memory estimate per layout and batch, and
+    AISim 0.13 parses the profile again for each one. Files are identified by
+    device, inode, modification time and size, so an edited profile is re-read.
+    """
+    status = os.fstat(stream.fileno())
+    version = (status.st_dev, status.st_ino, status.st_mtime_ns, status.st_size, Loader)
+    if version not in PARSED_PROFILES:
+        PARSED_PROFILES[version] = pickle.dumps(yaml.load(stream, Loader=Loader))
+    return pickle.loads(PARSED_PROFILES[version])
+
+
+def reuse_parsed_profiles():
+    from aisimulate_core.sdk import perf_database
+    if perf_database.yaml.load is not load_profile_once:
+        perf_database.yaml = types.SimpleNamespace(**{**vars(yaml), 'load': load_profile_once})
+
+
 def doctor(reference):
     expected = json.loads((reference/'runtime.json').read_text())
     simulation.PINNED_AISIM = expected['version']
@@ -65,6 +93,7 @@ class Native:
         self.records = json.loads((reference/'models.json').read_text())
         self.cache = {}
         self.decode_corrections = {}
+        reuse_parsed_profiles()
         if model.startswith('MAI2'):
             rules.install_adapter()
 
