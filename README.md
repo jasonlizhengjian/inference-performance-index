@@ -183,6 +183,21 @@ Completed hardware/model cases resume when code, input and runtime signatures
 match; otherwise choose a new output directory. An interrupted case is recomputed.
 Unsupported prefill layouts are explicitly recorded in each part's audit.
 
+### Draft v2 methodology
+
+`--methodology v2` runs the same search with the draft v2 changes described in
+[docs/V2_CHANGES.md](docs/V2_CHANGES.md): corrected decode kernel accounting,
+pipelined PP, 4-bit expert storage on chips without FP4 compute, and a
+throughput-at-speed-floor metric. It is unreleased, has no frozen reference,
+and does not change any v1 output.
+
+```bash
+.venv-current/bin/python reproduce.py sweep --methodology v2
+.venv-current/bin/python reproduce.py sweep --methodology v2 --attention-math fp8
+```
+
+Outputs go to `results/v2-sweep-bf16/` or `results/v2-sweep-fp8/`.
+
 ## Provenance and packaging
 
 Verified on 16 October 2026: fresh isolated environment installation; offline
@@ -229,6 +244,7 @@ access for dependencies; the quick rebuild is fully offline.
 | `src/agent_index/current_models.py` | Extracted model/memory rules and MAI adapter |
 | `src/agent_index/simulation.py`, `topology.py` | Shared layouts, memory and communication overlay |
 | `studies/log400_release.py` | Exact combined capacity AUC and normalization |
+| `src/agent_index/corrections.py`, `studies/v2_release.py` | Draft v2 timing corrections and throughput scoring |
 | `studies/rubin_release.py`, `reference/2026-10-20-rubin/` | Offline Rubin revision and saved native sweeps |
 | `studies/rubin_oct20.py` | Native old/new Rubin bandwidth re-search |
 | `studies/methodology_sensitivity.py` | Frozen-run sensitivity to axis, band, basket and prefill provision |

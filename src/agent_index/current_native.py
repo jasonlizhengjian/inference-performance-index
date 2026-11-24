@@ -1,15 +1,42 @@
-"""CPU-only native replay/search for the four-model 15 October release."""
+"""CPU-only native replay/search for the four-model 15 October release.
+
+V1 reproduces the published index. V2 adds the corrections in corrections.py,
+4-bit expert storage on chips without FP4 compute, and pipelined PP.
+"""
+from dataclasses import dataclass
 import hashlib
 import importlib.metadata
 import json
 import math
 from pathlib import Path
 
+from . import corrections
 from . import simulation
 from . import current_models as rules
 from .topology import penalty_ms
 
 KEYS = ('tp','dp','dcp','etp','ep','pp')
+# Experts stored at 4 bits and computed at the chip's native FP8.
+FOUR_BIT_EXPERT_STORAGE = {'fp8': 'w4afp8'}
+
+
+@dataclass(frozen=True)
+class Methodology:
+    version: str = 'v1'
+    attention_math: str = 'bf16'
+
+    def __post_init__(self):
+        if self.version not in ('v1', 'v2'):
+            raise ValueError('Unknown methodology version: ' + self.version)
+        if self.attention_math not in corrections.ATTENTION_MATH_MODES:
+            raise ValueError('Unknown attention arithmetic: ' + self.attention_math)
+
+    @property
+    def is_v2(self):
+        return self.version == 'v2'
+
+
+V1 = Methodology()
 
 
 def doctor(reference):
@@ -30,10 +57,14 @@ def doctor(reference):
 
 
 class Native:
-    def __init__(self, reference, hardware, model):
-        self.ref, self.hw, self.model = reference, hardware, model
+    def __init__(self, reference, hardware, model, methodology=V1):
+        if methodology.is_v2:
+            quant = FOUR_BIT_EXPERT_STORAGE.get(hardware['quant'], hardware['quant'])
+            hardware = hardware | {'quant': quant}
+        self.ref, self.hw, self.model, self.methodology = reference, hardware, model, methodology
         self.records = json.loads((reference/'models.json').read_text())
         self.cache = {}
+        self.decode_corrections = {}
         if model.startswith('MAI2'):
             rules.install_adapter()
 
@@ -87,6 +118,16 @@ class Native:
             raise
         return {k.replace('GiB','gib'):v for k,v in m.items()}
 
+    def corrected_ms(self, phase, layout, operations, batch):
+        c,g,_,_=self.graph(phase,layout)
+        attention_math=self.methodology.attention_math
+        if phase=='prefill':
+            return corrections.get_prefill_ms(operations,g,corrections.read_gpu_profile(c),attention_math)
+        key=tuple(layout[k] for k in KEYS)
+        if key not in self.decode_corrections:
+            self.decode_corrections[key]=corrections.DecodeCorrections(c,g,attention_math)
+        return self.decode_corrections[key].step_ms(operations,batch)
+
     def evaluate(self, phase, layout, batch):
         c,g,engine,hop=self.graph(phase,layout)
         mem=self.memory(phase,layout,batch)
@@ -95,9 +136,14 @@ class Native:
                                             prefix=262144 if phase=='prefill' else 0,prefill=phase=='prefill')
         if any(not math.isfinite(o['latency_ms']) or o['latency_ms']<0 for o in ops):
             raise ValueError('Invalid operation timing')
-        ms=sum(o['latency_ms'] for o in ops)+hop
+        v2=self.methodology.is_v2
+        ms=(self.corrected_ms(phase,layout,ops,batch) if v2 else sum(o['latency_ms'] for o in ops))+hop
         if ms<=0:raise ValueError('Nonpositive timing')
-        chips=layout['tp']*layout['dp']*layout['pp'];requests=batch*layout['dp']
+        # Pipelined PP: every stage works on a different microbatch each step.
+        # Memory admission is unchanged, since each stage already reserves
+        # whole-model KV per sequence: 1/pp of it for each of pp microbatches.
+        microbatches=layout['pp'] if v2 else 1
+        chips=layout['tp']*layout['dp']*layout['pp'];requests=batch*layout['dp']*microbatches
         return dict(hardware=self.hw['name'],model=self.model,phase=phase,**layout,batch=batch,
                     chips=chips,requests=requests,capacity=requests/chips,speed=3000/ms if phase=='decode' else 0.,
                     raw_ms=ms,hop_ms=hop,input_tokens_chip_second=requests*1024*1000/chips/ms if phase=='prefill' else 0.,

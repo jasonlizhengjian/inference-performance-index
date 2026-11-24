@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Inference Performance Index v1: rebuild, sensitivity, native replay/search, or bundle."""
+"""Inference Performance Index: v1 rebuild, sensitivity, native replay/search and bundle; v2 native search."""
 import argparse
 import csv
+import dataclasses
 import hashlib
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -13,6 +15,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parent
 REF = ROOT/'reference/2026-10-15'
+RUBIN_REVISION = ROOT/'reference/2026-10-20-rubin'
 sys.path[:0] = [str(ROOT/'src'), str(ROOT/'studies')]
 from agent_index.index import envelope
 import log400_release as calculation
@@ -55,9 +58,29 @@ def render(out):
     method.main();knees.main();comparison.main()
 
 
+def assemble_v2_inputs(out):
+    """Frozen model and hardware inputs, with VR200 on its 20 October revised profile."""
+    inputs=out/'inputs'
+    if inputs.exists():return inputs
+    revised='hardware/vr200_deployment.yaml'
+    digest=json.loads((RUBIN_REVISION/'manifest.json').read_text())[revised]
+    if hashlib.sha256((RUBIN_REVISION/revised).read_bytes()).hexdigest()!=digest:
+        raise RuntimeError('Rubin reference changed: '+revised)
+    # Staged then renamed, so a resumed or concurrent run never reads a partial copy.
+    staging=out/f'inputs.staging-{os.getpid()}'
+    shutil.copytree(REF/'hardware',staging/'hardware')
+    shutil.copytree(REF/'models',staging/'models')
+    shutil.copyfile(REF/'models.json',staging/'models.json')
+    shutil.copyfile(RUBIN_REVISION/revised,staging/revised)
+    staging.rename(inputs)
+    return inputs
+
+
 def native(args, out):
-    from agent_index.current_native import Native, doctor, KEYS
+    from agent_index.current_native import Methodology, Native, doctor, KEYS
+    methodology=Methodology(args.methodology,args.attention_math)
     runtime=doctor(REF);logging.getLogger().setLevel(logging.ERROR)
+    inputs=assemble_v2_inputs(out) if methodology.is_v2 else REF
     frozen=json.loads((REF/'curves_and_inputs.json').read_text())
     catalog=json.loads((REF/'catalog.json').read_text())
     pref={(r['hardware'],r['model']):r for r in json.loads((REF/'prefill_winners.json').read_text())}
@@ -65,11 +88,12 @@ def native(args, out):
     selected=[aliases.get(m,m) for m in args.model] if args.model else frozen['models']
     if set(selected)-set(frozen['models']):raise ValueError('Unknown model filter')
     if args.hardware and set(args.hardware)-set(catalog):raise ValueError('Unknown hardware filter')
-    signature=dict(runtime=runtime,mode=args.command,limit=args.limit,
+    signature=dict(runtime=runtime,mode=args.command,limit=args.limit,methodology=dataclasses.asdict(methodology),
         inputs=hashlib.sha256((REF/'manifest.json').read_bytes()).hexdigest(),
         code={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in
               (Path(__file__),ROOT/'src/agent_index/current_native.py',ROOT/'src/agent_index/current_models.py',
-               ROOT/'src/agent_index/simulation.py',ROOT/'src/agent_index/topology.py')})
+               ROOT/'src/agent_index/simulation.py',ROOT/'src/agent_index/topology.py',
+               ROOT/'src/agent_index/corrections.py',ROOT/'src/agent_index/interconnect.py')})
     curves={};rates=[];count=0;max_timing_error=0.
     for number,(h,hw) in enumerate(catalog.items()):
         if args.hardware and h not in args.hardware:continue
@@ -81,7 +105,7 @@ def native(args, out):
                 if part['signature']!=signature:raise RuntimeError('Run signature changed; choose a fresh output folder')
                 print('Resume',h,model,flush=True)
             else:
-                engine=Native(REF,hw|{'name':h},model);observations={};audit=[];errors=[]
+                engine=Native(inputs,hw|{'name':h},model,methodology);observations={};audit=[];errors=[]
                 for phase in ('decode','prefill'):
                     rows=[]
                     if args.command=='replay':
@@ -125,7 +149,11 @@ def native(args, out):
     save(out/'curves_and_inputs.json',dict(models=frozen['models'],curves=curves,prefill_rates=rates,ratio=frozen['ratio']))
     shutil.copyfile(REF/'workload.json',out/'workload.json')
     save(out/'native_provenance.json',signature)
-    calculation.main(out,out);parity(out)
+    if methodology.is_v2:
+        import v2_release
+        v2_release.main(out)
+    else:
+        calculation.main(out,out);parity(out)
 
 
 def bundle(destination):
@@ -139,7 +167,7 @@ def bundle(destination):
            'THIRD_PARTY_NOTICES.md','LICENSES','src','configs','reference','environment','tests',
            'docs','vendor','studies/log400_release.py','studies/methodology_sensitivity.py','studies/methodology_visual.py',
            'studies/performance_knees_visual.py','studies/accelerator_comparison_visual.py',
-           'studies/inferencex_validation','studies/rubin_release.py','studies/rubin_oct20.py',
+           'studies/inferencex_validation','studies/rubin_release.py','studies/rubin_oct20.py','studies/v2_release.py',
            'studies/report_figures.py','studies/verify_analysis_refresh.py',
            'studies/gb300_sensitivity/run.py','studies/gb300_sensitivity/curvature.py']
     destination.parent.mkdir(parents=True,exist_ok=True)
@@ -157,8 +185,12 @@ def main():
     parser.add_argument('--hardware',action='append',help='Exact hardware key from reference/2026-10-15/catalog.json')
     parser.add_argument('--model',action='append',help='GLM-5.2, Kimi-K3, Qwen-480B or "MAI-2 2.8T"')
     parser.add_argument('--limit',type=int,help='Replay: limit decode candidates per hardware/model; still check each prefill winner')
+    parser.add_argument('--methodology',choices=['v1','v2'],default='v1',help='Sweep: v2 applies docs/V2_CHANGES.md')
+    parser.add_argument('--attention-math',choices=['bf16','fp8'],default='bf16',help='v2 sweep: attention arithmetic precision')
     args=parser.parse_args()
     if args.limit is not None and (args.limit<1 or args.command!='replay'):parser.error('--limit is a positive replay-only option')
+    if args.methodology=='v2' and args.command!='sweep':parser.error('v2 has no frozen reference yet; use it with sweep')
+    if args.attention_math!='bf16' and args.methodology!='v2':parser.error('--attention-math is a v2 option')
     verify()
     if args.command=='sensitivity' and (args.hardware or args.model or args.limit):
         parser.error('Sensitivity uses the complete frozen basket; use its scenario families instead of partial-run filters')
@@ -166,7 +198,9 @@ def main():
         parser.error('Rubin update rebuilds the complete saved table; no partial filters')
     default_output = ('results/rubin-update' if args.command=='rubin-update'
                       else 'results/methodology-sensitivity' if args.command=='sensitivity'
-                      else 'results/current' if args.command=='rebuild' else 'results/current-'+args.command)
+                      else 'results/current' if args.command=='rebuild'
+                      else 'results/v2-sweep-'+args.attention_math if args.methodology=='v2'
+                      else 'results/current-'+args.command)
     out=args.output or Path(default_output)
     if not out.is_absolute():out=ROOT/out
     if args.command=='bundle':bundle(args.output or ROOT/'dist/inference-performance-index-v1.0.0.tar.gz')

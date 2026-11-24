@@ -33,6 +33,22 @@ def combined_area(points, prefill, ratio):
                      for a, b, c in segments(points) if c)
 
 
+def throughput_area(points, prefill, ratio):
+    """Integral over ln(s) of the best output tokens per chip-second at speed >= s.
+
+    Unlike combined_area, a point faster than the floor is credited at its own
+    speed, with its prefill pool provisioned at that speed.
+    """
+    def output_rate(point):
+        decode_rate = point['capacity'] * point['speed']
+        if ratio == 0:
+            return decode_rate
+        return decode_rate / (1 + ratio * decode_rate / prefill) if prefill > 0 else 0.
+    edges = sorted({LOW, HIGH, *(p['speed'] for p in points if LOW < p['speed'] < HIGH)})
+    return math.fsum(max((output_rate(p) for p in points if p['speed'] >= (a+b)/2), default=0.) * math.log(b/a)
+                     for a, b in zip(edges, edges[1:]))
+
+
 def save_csv(name, rows):
     with (OUT/name).open('w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
