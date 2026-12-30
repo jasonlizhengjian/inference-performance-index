@@ -3,7 +3,7 @@
 AISim 0.13 SOL prices several decode kernels above a one-pass roofline and has
 no SOL path for wide-EP all-to-all. Each correction replaces one native leaf
 or merged attention operation; every other timing stays native. The physical
-argument and review status of each is in docs/V2_CHANGES.md.
+argument and check status of each is in docs/V2_CHANGES.md.
 """
 import copy
 import json

@@ -1,8 +1,9 @@
-# IPI v2 draft: changes from v1
+# IPI v2 work in progress: changes from v1
 
-**Status: draft on the `v2-methodology` branch. Unreleased, no frozen reference,
-no report figures.** Every v1 command and output is unchanged; v2 is opt-in
-through `reproduce.py sweep --methodology v2`.
+**Status: work in progress on the `wip/v2-methodology` branch. Unreleased, no
+frozen reference, no report figures. Scores here will change and should not be
+cited; the published index is v1.** v1 commands, scores and timings
+are unchanged; v2 is opt-in through `reproduce.py sweep --methodology v2`.
 
 v2 corrects how several decode kernels and the pipeline schedule are priced,
 and changes what the score measures. The two kinds of change are listed
@@ -11,15 +12,16 @@ separately because they deserve different levels of confidence.
 ## Timing and schedule corrections
 
 All corrections sit on top of the pinned AISim SOL timings, as IPI-level
-adjustments in `src/agent_index/corrections.py` and `current_native.py`. AISim
-itself is not patched.
+adjustments in `src/agent_index/corrections.py` and `current_native.py`. AISim's
+installed files and timings are not modified. At runtime its hardware-profile
+loader is replaced with a caching one, for v1 and v2 runs alike.
 
-| Change | v1 behavior | v2 behavior | Review status |
+| Change | v1 behavior | v2 behavior | Check status |
 | --- | --- | --- | --- |
 | Pipelined PP | A PP layout serves one microbatch per full-model pass while every stage reserves whole-model KV per sequence | Each of the `pp` stages works on its own microbatch; requests scale by `pp`. Memory admission is unchanged: the per-stage KV already reserved equals 1/pp of the model for `pp` microbatches | Memory accounting inspected. Ideal schedule; see limits |
 | Verification reads the cache once | With nextn 3, dense and MLA decode attention read the full KV cache once per verify token (4x) | One read per step: `max(math, memory / 4)` | Checked against a hand roofline on GB300 for Qwen, MAI and Kimi |
 | Draft reads its cache once | Kimi's draft attention reads its cache once per drafted token (3x) | `max(math, memory / 3)` | Formula only; not independently checked |
-| All-to-all MoE dispatch | Attention-DP dispatch and combine priced as all-gather / reduce-scatter | Deduplicated all-to-all: bytes scale by `dp/(dp-1) * (1-(1-1/ep)^topk)`, with an FP8 dispatch payload; the DP=1 local cost is kept | Formula reviewed. AISim's own all-to-all operator needs silicon data, so there is no SOL cross-check. FP8 dispatch is a second assumption |
+| All-to-all MoE dispatch | Attention-DP dispatch and combine priced as all-gather / reduce-scatter | Deduplicated all-to-all: bytes scale by `dp/(dp-1) * (1-(1-1/ep)^topk)`, with an FP8 dispatch payload; the DP=1 local cost is kept | Formula checked. AISim's own all-to-all operator needs silicon data, so there is no SOL cross-check. FP8 dispatch is a second assumption |
 | Sparse-attention indexer keys read once | GLM's indexer key cache is read once per verify token | Three of the four reads removed | Checked that AISim charges about 132 bytes per cached key per query token |
 | Sparse-attention DCP projection overhead | Striped (DCP > 1) sparse attention carries a projection-weight cost above the DCP=1 layout | That batch-independent difference is removed | Formula only; not independently checked |
 | Linear-attention verify state | Kimi's linear-attention verify writes its state once per verify token | One read and one write | Formula only; not independently checked |
@@ -99,7 +101,7 @@ GB300 = 1. `v2` is the central case (BF16 attention). Sources:
 - **The metric needs a methodology pass** on speed weighting, prefill
   provisioning and tool pauses, which favor the concurrency view.
 - **Basket and context** now dominate the chips that are bound by memory
-  capacity; both are inherited from v1 unreviewed.
+  capacity; both are inherited from v1 and not re-examined.
 - **Not ported:** the Trainium and MI450X research extensions, replay against a
   frozen reference, report figures and the historical two-model path.
 

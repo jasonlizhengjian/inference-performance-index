@@ -183,13 +183,13 @@ Completed hardware/model cases resume when code, input and runtime signatures
 match; otherwise choose a new output directory. An interrupted case is recomputed.
 Unsupported prefill layouts are explicitly recorded in each part's audit.
 
-### Draft v2 methodology
+### Draft v2 methodology (work in progress)
 
 `--methodology v2` runs the same search with the draft v2 changes described in
 [docs/V2_CHANGES.md](docs/V2_CHANGES.md): corrected decode kernel accounting,
 pipelined PP, 4-bit expert storage on chips without FP4 compute, and a
 throughput-at-speed-floor metric. It is unreleased, has no frozen reference,
-and does not change any v1 output.
+and does not change v1 scores or timings.
 
 ```bash
 .venv-current/bin/python reproduce.py sweep --methodology v2
