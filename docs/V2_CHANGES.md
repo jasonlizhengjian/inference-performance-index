@@ -92,6 +92,13 @@ GB300 = 1. `v2` is the central case (BF16 attention). Sources:
 
 ## Limits and open decisions
 
+- **GLM agrees worse with measurements than under v1.** The published GB300
+  comparison (October InferenceX frontier points at 50-400 TPS/user, submitted
+  layouts only, 50% of modeled SOL) was recomputed with v2 timings. Mean absolute
+  output-throughput error on GLM-5.2 rises from 165% to 327% over eleven points,
+  all overpredicted; on Kimi K3 it goes from 11.6% to 12.1% over five points. With
+  FP8 attention, Kimi rises to 23.5% and GLM is unchanged. The cause on GLM has not
+  been worked out, and other hardware is not covered by this check.
 - **PP is an ideal pipeline.** Balanced stages, a full pipeline every step and
   free hand-offs are assumed; no efficiency derate is applied.
 - **Cache-once assumes kernels reach the one-read roofline.** AISim notes that
